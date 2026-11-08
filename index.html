@@ -402,7 +402,9 @@ function isSatir(i, sag) {
     <div class="s">${i.program ? `<b style="font-weight:600">${esc(i.program)}</b> · ` : ""}${esc(i.sonraki_adim || "Sonraki adım yok")}</div></div>
     <div>${sag || ""}</div></div>`;
 }
+const bekliyor = i => i.asama === "beklemede";
 function tarihTag(i) {
+  if (bekliyor(i)) return `<span class="tag amber">Beklemede</span>${i.sonraki_tarih ? ` <span class="sub">${fd(i.sonraki_tarih)}</span>` : ""}`;
   if (!i.sonraki_tarih) return `<span class="tag red">Tarih yok</span>`;
   const t = ymd();
   if (i.sonraki_tarih < t) { const g = Math.round((new Date(t) - new Date(i.sonraki_tarih)) / 864e5); return `<span class="tag red">${g} gün gecikti</span>`; }
@@ -414,9 +416,9 @@ function tarihTag(i) {
 function pano() {
   const ac = S.isler.filter(i => acik(i) && kisiFiltre(i));
   const t = ymd(), hafta = ymd(addDays(7)), ay = addDays(-30).toISOString();
-  const gecikenler = ac.filter(i => !i.sonraki_tarih || i.sonraki_tarih < t).sort((a, b) => (a.sonraki_tarih || "").localeCompare(b.sonraki_tarih || ""));
+  const gecikenler = ac.filter(i => !bekliyor(i) && (!i.sonraki_tarih || i.sonraki_tarih < t)).sort((a, b) => (a.sonraki_tarih || "").localeCompare(b.sonraki_tarih || ""));
   const buHafta = ac.filter(i => i.sonraki_tarih && i.sonraki_tarih >= t && i.sonraki_tarih <= hafta).sort((a, b) => a.sonraki_tarih.localeCompare(b.sonraki_tarih));
-  const durgun = ac.filter(i => (sonHareket(i) || "") < ay).sort((a, b) => (sonHareket(a) || "").localeCompare(sonHareket(b) || ""));
+  const durgun = ac.filter(i => !bekliyor(i) && (sonHareket(i) || "") < ay).sort((a, b) => (sonHareket(a) || "").localeCompare(sonHareket(b) || ""));
   const tah30 = S.tahsilatlar.filter(x => x.tarih >= ymd(addDays(-30))).filter(x => { const i = S.isler.find(y => y.id === x.is_id); return !S.kisi || (i && i.sorumlu === S.kisi); }).reduce((a, x) => a + Number(x.tutar || 0), 0);
   const firmaIds = new Set(S.kisi ? S.isler.filter(kisiFiltre).map(i => i.firma_id) : S.firmalar.map(f => f.id));
   const sonAkt = S.aktiviteler.filter(a => firmaIds.has(a.firma_id)).sort((a, b) => b.tarih.localeCompare(a.tarih)).slice(0, 12);
@@ -642,7 +644,7 @@ function isDogrula(i) {
   if (acik(i)) {
     if (!i.sorumlu) return "Açık bir iş için sorumlu kişi seçin.";
     if (!i.sonraki_adim || !i.sonraki_adim.trim()) return "Sonraki adımı yazın (ör. \"Perşembe makine listesi gelecek, cuma uygunluk görüşmesi\").";
-    if (!i.sonraki_tarih) return "Sonraki adımın tarihini girin.";
+    if (!i.sonraki_tarih && i.asama !== "beklemede") return "Sonraki adımın tarihini girin.";
   }
   return null;
 }
