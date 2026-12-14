@@ -185,6 +185,9 @@ const AKTIVITE_TURLERI = ["Arama", "Ziyaret", "Toplantı", "E-posta / WhatsApp",
 const KAYIP_NEDENLERI = ["Fiyat", "Yatırım ertelendi", "Finansman bulunamadı", "Uygun destek yok", "Rakibe gitti", "Karar vericiye ulaşılamadı", "Yanıt yok", "Diğer"];
 const GORUSME_TURLERI = ["Ziyaret", "Toplantı", "Teklif sunumu"];
 const TABLOLAR = ["team_members", "firmalar", "isler", "aktiviteler", "tahsilatlar", "cozum_ortaklari"];
+const BELGE_TURLERI = ["Vergi levhası", "İmza sirküleri", "Faaliyet belgesi", "Ticaret sicil gazetesi", "Sözleşme", "Diğer"];
+const BELGE_MAX = 5 * 1024 * 1024;   // dosya başına 5 MB (SQL'deki bucket sınırıyla aynı)
+const DEPO_KOTA = 1024 * 1024 * 1024; // Supabase ücretsiz paket: 1 GB
 
 /* ===================================================================== */
 const DEMO = !/^https:\/\//.test(SUPABASE_URL);
@@ -215,6 +218,9 @@ const puan = i => [i.q_plan, i.q_tarih, i.q_finans, i.q_karar].filter(Boolean).l
 const firmaOf = i => S.firmalar.find(f => f.id === i.firma_id) || {};
 const firmaIsleri = fid => S.isler.filter(i => i.firma_id === fid).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
 const tahsilIs = id => S.tahsilatlar.filter(t => t.is_id === id).reduce((a, t) => a + Number(t.tutar || 0), 0);
+const firmaBelgeleri = id => (S.belgeler || []).filter(b => b.firma_id === id).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+const levhaVar = id => (S.belgeler || []).some(b => b.firma_id === id && b.tur === "Vergi levhası");
+const boyutYaz = n => !n ? "" : n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + " KB" : (n / 1024 / 1024).toLocaleString("tr-TR", { maximumFractionDigits: 1 }) + " MB";
 const tahsilFirma = id => S.tahsilatlar.filter(t => t.firma_id === id).reduce((a, t) => a + Number(t.tutar || 0), 0);
 const sonHareket = i => { const ak = S.aktiviteler.filter(a => a.is_id === i.id).map(a => a.tarih); return [i.updated_at, i.created_at, ...ak].filter(Boolean).sort().pop(); };
 const isKaynak = i => i.kaynak || firmaOf(i).kaynak || "Belirtilmemiş";
@@ -237,6 +243,9 @@ function supaDB() {
     async insert(t, row) { return chk(await sb.from(t).insert(row).select().single()); },
     async update(t, id, patch, key = "id") { return chk(await sb.from(t).update(patch).eq(key, id).select().single()); },
     async remove(t, id) { chk(await sb.from(t).delete().eq("id", id)); },
+    async upload(yol, file) { const { error } = await sb.storage.from("belgeler").upload(yol, file, { contentType: file.type, upsert: false }); if (error) throw error; },
+    async dosyaLink(yol) { const { data, error } = await sb.storage.from("belgeler").createSignedUrl(yol, 120); if (error) throw error; return data.signedUrl; },
+    async dosyaSil(yollar) { if (!yollar.length) return; const { error } = await sb.storage.from("belgeler").remove(yollar); if (error) throw error; },
   };
 }
 
@@ -249,7 +258,12 @@ function demoDB() {
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) {} };
   save();
   const me = d.team_members[0];
+  if (!d.belgeler) d.belgeler = [];
+  const dosyalar = {};  // demo: dosyalar yalnızca bu oturumda bellekte
   return {
+    async upload(yol, file) { dosyalar[yol] = URL.createObjectURL(file); },
+    async dosyaLink(yol) { if (!dosyalar[yol]) throw new Error("Demo modunda dosyalar sayfa yenilenince silinir."); return dosyalar[yol]; },
+    async dosyaSil(yollar) { yollar.forEach(y => delete dosyalar[y]); },
     async session() { return sessionStorage.getItem("demo_in") ? { id: me.user_id, email: "demo@asge" } : null; },
     async signIn() { sessionStorage.setItem("demo_in", "1"); return { id: me.user_id, email: "demo@asge" }; },
     async signOut() { sessionStorage.removeItem("demo_in"); },
@@ -269,7 +283,7 @@ function demoDB() {
     },
     async remove(t, id) {
       d[t] = d[t].filter(x => x.id !== id);
-      if (t === "firmalar") { d.isler = d.isler.filter(a => a.firma_id !== id); d.aktiviteler = d.aktiviteler.filter(a => a.firma_id !== id); d.tahsilatlar = d.tahsilatlar.filter(a => a.firma_id !== id); }
+      if (t === "firmalar") { d.belgeler = d.belgeler.filter(a => a.firma_id !== id); d.isler = d.isler.filter(a => a.firma_id !== id); d.aktiviteler = d.aktiviteler.filter(a => a.firma_id !== id); d.tahsilatlar = d.tahsilatlar.filter(a => a.firma_id !== id); }
       if (t === "isler") { d.aktiviteler = d.aktiviteler.filter(a => a.is_id !== id); d.tahsilatlar = d.tahsilatlar.filter(a => a.is_id !== id); }
       if (t === "cozum_ortaklari") d.firmalar.forEach(f => { if (f.ortak_id === id) f.ortak_id = null; });
       save();
@@ -325,6 +339,8 @@ async function yukle() {
   const [m, f, i, a, t, o] = await Promise.all(TABLOLAR.map(x => db.all(x)));
   S.members = m.sort((x, y) => x.ad.localeCompare(y.ad, "tr"));
   S.firmalar = f; S.isler = i; S.aktiviteler = a; S.tahsilatlar = t; S.ortaklar = o.sort((x, y) => x.ad.localeCompare(y.ad, "tr"));
+  try { S.belgeler = await db.all("belgeler"); S.belgeHazir = true; }
+  catch (e) { S.belgeler = []; S.belgeHazir = false; }  // guncelleme-belgeler.sql henüz çalıştırılmamış
 }
 
 async function basla() {
@@ -528,7 +544,7 @@ function firmaTabloSatirlari(list) {
     const is_ = firmaIsleri(f.id), ac = is_.filter(acik).length, son = is_[0];
     const soz = is_.reduce((s, i) => s + Number(i.sozlesme_tutari || 0), 0);
     return `<tr onclick="firmaAc('${f.id}')">
-      <td><b>${esc(f.ad)}</b><div class="sub">${esc(f.il_ilce || "")}</div></td>
+      <td><b>${esc(f.ad)}</b>${levhaVar(f.id) ? ` <span class="tag green" title="Vergi levhası yüklü">VL</span>` : ""}<div class="sub">${esc(f.il_ilce || "")}</div></td>
       <td>${esc(f.sektor || "")}${f.nace_kodu ? `<div class="sub">NACE ${esc(f.nace_kodu)}</div>` : ""}</td>
       <td>${kurulusHucre(f)}</td>
       <td>${esc(f.kaynak || "")}</td>
@@ -548,7 +564,8 @@ function firmaListe() {
     <select onchange="S.fFKaynak=this.value;ciz()"><option value="">Tüm kaynaklar</option>${KAYNAKLAR.filter(k => k !== MEVCUT).map(k => `<option ${S.fFKaynak === k ? "selected" : ""}>${k}</option>`).join("")}</select>
     <button class="btn" onclick="firmalarExcel()">Excel'e aktar</button>
   </div>
-  <div class="tbl-wrap"><table><thead><tr>${FIRMA_BASLIK}</tr></thead><tbody id="tbody">${firmaTabloSatirlari(list)}</tbody></table></div>`;
+  <div class="tbl-wrap"><table><thead><tr>${FIRMA_BASLIK}</tr></thead><tbody id="tbody">${firmaTabloSatirlari(list)}</tbody></table></div>
+  ${S.belgeHazir ? (() => { const top = S.belgeler.reduce((s, b) => s + Number(b.boyut || 0), 0), yuz = top / DEPO_KOTA * 100; return `<p class="aciklama" style="margin-top:10px">Belge deposu: ${S.belgeler.length} dosya · ${boyutYaz(top) || "0 KB"} / 1 GB (%${yuz.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}) · <span class="tag green">VL</span> = vergi levhası yüklü</p>`; })() : ""}`;
 }
 
 /* ---------- Excel ---------- */
@@ -571,7 +588,7 @@ function islerExcel(rows = filtreliIsler(), ad = "asge-izmir-isler") {
 }
 function firmalarExcel(rows = filtreliFirmalar(), ad = "asge-izmir-firmalar") {
   csvIndir(ad, [...FIRMA_SUTUN, ["İş sayısı", f => firmaIsleri(f.id).length], ["Açık iş", f => firmaIsleri(f.id).filter(acik).length],
-    ["Toplam sözleşme", f => firmaIsleri(f.id).reduce((s, i) => s + Number(i.sozlesme_tutari || 0), 0)], ["Toplam tahsil", f => tahsilFirma(f.id)], ["Notlar", f => f.notlar], ["Kayıt tarihi", f => fd(f.created_at)]],
+    ["Toplam sözleşme", f => firmaIsleri(f.id).reduce((s, i) => s + Number(i.sozlesme_tutari || 0), 0)], ["Toplam tahsil", f => tahsilFirma(f.id)], ["Vergi levhası", f => levhaVar(f.id) ? "Var" : "Yok"], ["Belge sayısı", f => firmaBelgeleri(f.id).length], ["Notlar", f => f.notlar], ["Kayıt tarihi", f => fd(f.created_at)]],
     rows);
 }
 
@@ -744,6 +761,7 @@ function firmaAc(id) {
       <div class="tbl-wrap" style="margin-bottom:16px"><table><thead><tr><th>Program / destek</th><th>Aşama</th><th>Sorumlu</th><th>Sonraki adım</th><th>Açılış</th><th class="num">Sözleşme</th><th class="num">Tahsil</th></tr></thead><tbody>
         ${is_.map(i => `<tr onclick="isAc('${i.id}')"><td class="wrap" style="min-width:160px"><b>${esc(i.program || "(program yazılmamış)")}</b></td><td>${asamaTag(i.asama)}</td><td>${esc(uyeAd(i.sorumlu))}</td><td class="wrap">${esc(i.sonraki_adim || i.kayip_nedeni || "")} ${acik(i) ? tarihTag(i) : ""}</td><td>${fd(i.created_at)}</td><td class="num">${tl0(i.sozlesme_tutari)}</td><td class="num">${tl0(tahsilIs(i.id))}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz iş yok.</td></tr>`}
       </tbody></table></div>
+      ${belgeBolumu(id)}
       <div class="sec">Firma bilgileri</div>
       ${firmaAlanlari(f)}
       <div class="split" style="grid-template-columns:1fr">
@@ -769,10 +787,61 @@ async function firmaKaydet(ev, id) {
   catch (e) { hataGoster("Kaydedilemedi: " + e.message); }
 }
 async function firmaSil(id) {
-  const f = S.firmalar.find(x => x.id === id), n = firmaIsleri(id).length;
-  if (!confirm(`"${f.ad}" firması, ${n} işi ve tüm görüşme/tahsilat kayıtları silinsin mi? Bu işlem geri alınamaz.`)) return;
-  try { await db.remove("firmalar", id); await yukle(); kapat(); ciz(); toast("Silindi"); } catch (e) { toast("Silinemedi: " + e.message); }
+  const f = S.firmalar.find(x => x.id === id), n = firmaIsleri(id).length, bl = firmaBelgeleri(id);
+  if (!confirm(`"${f.ad}" firması, ${n} işi, ${bl.length} belgesi ve tüm görüşme/tahsilat kayıtları silinsin mi? Bu işlem geri alınamaz.`)) return;
+  try {
+    await db.dosyaSil(bl.map(b => b.yol));   // önce depodaki dosyalar — yer açılsın, sahipsiz dosya kalmasın
+    await db.remove("firmalar", id);         // belge kayıtları firma ile birlikte silinir
+    await yukle(); kapat(); ciz(); toast("Silindi");
+  } catch (e) { toast("Silinemedi: " + e.message); }
 }
+/* ---------- BELGELER ---------- */
+function belgeBolumu(fid) {
+  if (!S.belgeHazir) return `<div class="sec">Belgeler</div><div class="hint" style="margin-bottom:16px">Belge yüklemek için Supabase'de <b>guncelleme-belgeler.sql</b> dosyasının çalıştırılması gerekiyor.</div>`;
+  const bl = firmaBelgeleri(fid);
+  return `<div class="sec">Belgeler</div>
+  <div class="row" style="margin-bottom:8px;align-items:center">
+    <select id="blTur" style="width:200px">${BELGE_TURLERI.map(t => `<option>${t}</option>`).join("")}</select>
+    <input id="blDosya" type="file" accept="application/pdf,image/jpeg,image/png" style="width:auto;flex:1;min-width:220px">
+    <button type="button" class="btn sm pri" id="blBtn" onclick="belgeYukle('${fid}')">Yükle</button>
+  </div>
+  <div class="sub" style="margin-bottom:8px">PDF, JPG veya PNG · en fazla 5 MB. Yeni vergi levhası yüklenince eskisi silinir.</div>
+  <div class="tbl-wrap" style="margin-bottom:16px"><table><thead><tr><th>Tür</th><th>Dosya</th><th>Boyut</th><th>Yükleme</th><th></th></tr></thead><tbody>
+    ${bl.map(b => `<tr style="cursor:default"><td><span class="tag ${b.tur === "Vergi levhası" ? "green" : ""}">${esc(b.tur)}</span></td><td class="wrap">${esc(b.dosya_adi)}</td><td>${boyutYaz(b.boyut)}</td><td>${fd(b.created_at)} <span class="sub">${esc(uyeAd(b.created_by))}</span></td>
+      <td style="text-align:right"><button type="button" class="btn sm" onclick="belgeAc('${b.id}')">Aç</button> <button type="button" class="btn sm danger" onclick="belgeSil('${b.id}')">Sil</button></td></tr>`).join("") || `<tr><td colspan="5" class="empty">Henüz belge yok.</td></tr>`}
+  </tbody></table></div>`;
+}
+async function belgeYukle(fid) {
+  const file = $("#blDosya").files[0], tur = $("#blTur").value;
+  if (!file) return hataGoster("Yüklenecek dosyayı seçin.");
+  if (!["application/pdf", "image/jpeg", "image/png"].includes(file.type)) return hataGoster("Yalnızca PDF, JPG veya PNG yüklenebilir.");
+  if (file.size > BELGE_MAX) return hataGoster(`Dosya ${boyutYaz(file.size)} — en fazla 5 MB olabilir. Taramayı daha düşük çözünürlükte kaydedin.`);
+  const eski = tur === "Vergi levhası" ? firmaBelgeleri(fid).filter(b => b.tur === "Vergi levhası") : [];
+  if (eski.length && !confirm("Bu firmanın vergi levhası zaten var. Yenisi yüklensin ve eskisi silinsin mi?")) return;
+  const btn = $("#blBtn"); btn.disabled = true; btn.textContent = "Yükleniyor…";
+  const uz = file.type === "application/pdf" ? "pdf" : file.type === "image/png" ? "png" : "jpg";
+  const yol = `${fid}/${uuid()}.${uz}`;
+  try {
+    await db.upload(yol, file);
+    try { await db.insert("belgeler", { firma_id: fid, tur, dosya_adi: file.name, yol, boyut: file.size, created_by: S.user.id }); }
+    catch (e) { await db.dosyaSil([yol]).catch(() => {}); throw e; }   // kayıt açılamazsa dosyayı geri al
+    if (eski.length) { await db.dosyaSil(eski.map(b => b.yol)); for (const b of eski) await db.remove("belgeler", b.id); }
+    await yukle(); ciz(); firmaAc(fid); toast(eski.length ? "Vergi levhası güncellendi" : "Belge yüklendi");
+  } catch (e) { btn.disabled = false; btn.textContent = "Yükle"; hataGoster("Yüklenemedi: " + e.message); }
+}
+async function belgeAc(bid) {
+  const b = S.belgeler.find(x => x.id === bid); if (!b) return;
+  const w = window.open("", "_blank");   // açılır pencere engeline takılmamak için hemen aç
+  try { const url = await db.dosyaLink(b.yol); if (w) w.location = url; else location.href = url; }
+  catch (e) { if (w) w.close(); hataGoster("Açılamadı: " + e.message); }
+}
+async function belgeSil(bid) {
+  const b = S.belgeler.find(x => x.id === bid); if (!b) return;
+  if (!confirm(`"${b.dosya_adi}" (${b.tur}) silinsin mi?`)) return;
+  try { await db.dosyaSil([b.yol]); await db.remove("belgeler", bid); await yukle(); ciz(); firmaAc(b.firma_id); toast("Belge silindi"); }
+  catch (e) { hataGoster("Silinemedi: " + e.message); }
+}
+
 async function firmaAktiviteEkle(fid) {
   const not = $("#akNot").value.trim();
   if (!not) return hataGoster("Görüşme notunu yazın.");
