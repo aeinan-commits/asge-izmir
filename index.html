@@ -148,6 +148,10 @@ tr.tik td{cursor:pointer}
   .hbar{padding:10px 12px}
 }
 .sub{color:var(--muted);font-size:12px}
+.belgeserit{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.belgebtn{border:0;cursor:pointer;font:inherit;font-size:12px}
+.belgebtn:hover{filter:brightness(.95);text-decoration:underline}
+#belgeAlan{margin-bottom:14px}
 .aciklama{color:var(--muted);margin:-6px 0 12px;font-size:13px}
 .hint{background:var(--amber-soft);color:#7a5414;padding:8px 12px;border-radius:6px;margin-bottom:10px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .ozet{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-bottom:14px}
@@ -708,6 +712,10 @@ function yeniKayit() {
       <div class="sec">Firma</div>
       <div id="benzer"></div>
       ${firmaAlanlari({})}
+      ${S.belgeHazir ? `<div class="sec">Belgeler <span class="sub" style="text-transform:none;letter-spacing:0;font-weight:400">— isteğe bağlı</span></div>
+      <div id="ykBelgeler">${ykSatir()}</div>
+      <button type="button" class="btn sm" onclick="ykBelgeEkle()">+ Başka belge</button>
+      <div class="sub" style="margin:6px 0 4px">PDF, JPG veya PNG · en fazla 5 MB. Dosya seçilmeyen satırlar dikkate alınmaz.</div>` : ""}
       <div style="border-top:1px solid var(--line);margin:8px 0 14px"></div>
       <div class="sub" style="margin-bottom:8px">İlk iş — sonraki işleri firma kartından "Yeni iş aç" ile eklersiniz.</div>
       ${isAlanlari({ asama: "aday", sorumlu: me, sonraki_tarih: ymd(addDays(2)) }, { kaynakGizle: true })}
@@ -732,13 +740,20 @@ async function yeniKaydet(ev) {
   const fm = ev.target, f = firmaOku(fm), i = isOku(fm);
   if (!f.ad) return hataGoster("Firma adı zorunlu.");
   const h = isDogrula(i); if (h) return hataGoster(h);
-  const btn = $("button.pri", fm); btn.disabled = true;
+  const belgeler = [...fm.querySelectorAll(".ykb")].map(r => ({ tur: $(".ykTur", r).value, file: $(".ykDosya", r).files[0] })).filter(x => x.file);
+  for (const x of belgeler) { const bh = belgeKontrol(x.file); if (bh) return hataGoster(bh); }
+  if (belgeler.filter(x => x.tur === "Vergi levhası").length > 1) return hataGoster("Bir firmaya tek vergi levhası yüklenebilir.");
+  const btn = $("button.pri", fm); btn.disabled = true; if (belgeler.length) btn.textContent = "Kaydediliyor…";
   try {
     const yf = await db.insert("firmalar", f);
     const yi = await db.insert("isler", { ...i, firma_id: yf.id, kaynak: f.kaynak, en_ileri: ilerleme(i.asama) });
     await db.insert("aktiviteler", { firma_id: yf.id, is_id: yi.id, tur: "Aşama", yeni_asama: yi.asama, aciklama: "Kayıt oluşturuldu → " + asama(yi.asama).ad, kullanici: S.user.id });
-    await yukle(); kapat(); ciz(); toast("Kaydedildi");
-  } catch (e) { btn.disabled = false; hataGoster("Kaydedilemedi: " + e.message); }
+    const hatalar = [];
+    for (const x of belgeler) { try { await belgeKaydet(yf.id, x.tur, x.file); } catch (e) { hatalar.push(`${x.file.name}: ${e.message}`); } }
+    await yukle(); ciz();
+    if (hatalar.length) { firmaAc(yf.id); hataGoster("Firma kaydedildi ama şu belgeler yüklenemedi — buradan tekrar deneyin: " + hatalar.join(" · ")); }
+    else { kapat(); toast(belgeler.length ? `Kaydedildi · ${belgeler.length} belge yüklendi` : "Kaydedildi"); }
+  } catch (e) { btn.disabled = false; btn.textContent = "Kaydet"; hataGoster("Kaydedilemedi: " + e.message); }
 }
 
 /* ---------- FİRMA KARTI ---------- */
@@ -761,7 +776,7 @@ function firmaAc(id) {
       <div class="tbl-wrap" style="margin-bottom:16px"><table><thead><tr><th>Program / destek</th><th>Aşama</th><th>Sorumlu</th><th>Sonraki adım</th><th>Açılış</th><th class="num">Sözleşme</th><th class="num">Tahsil</th></tr></thead><tbody>
         ${is_.map(i => `<tr onclick="isAc('${i.id}')"><td class="wrap" style="min-width:160px"><b>${esc(i.program || "(program yazılmamış)")}</b></td><td>${asamaTag(i.asama)}</td><td>${esc(uyeAd(i.sorumlu))}</td><td class="wrap">${esc(i.sonraki_adim || i.kayip_nedeni || "")} ${acik(i) ? tarihTag(i) : ""}</td><td>${fd(i.created_at)}</td><td class="num">${tl0(i.sozlesme_tutari)}</td><td class="num">${tl0(tahsilIs(i.id))}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz iş yok.</td></tr>`}
       </tbody></table></div>
-      ${belgeBolumu(id)}
+      ${belgeAlani(id, false)}
       <div class="sec">Firma bilgileri</div>
       ${firmaAlanlari(f)}
       <div class="split" style="grid-template-columns:1fr">
@@ -796,37 +811,55 @@ async function firmaSil(id) {
   } catch (e) { toast("Silinemedi: " + e.message); }
 }
 /* ---------- BELGELER ---------- */
-function belgeBolumu(fid) {
-  if (!S.belgeHazir) return `<div class="sec">Belgeler</div><div class="hint" style="margin-bottom:16px">Belge yüklemek için Supabase'de <b>guncelleme-belgeler.sql</b> dosyasının çalıştırılması gerekiyor.</div>`;
-  const bl = firmaBelgeleri(fid);
-  return `<div class="sec">Belgeler</div>
-  <div class="row" style="margin-bottom:8px;align-items:center">
+const BELGE_TIPLERI = ["application/pdf", "image/jpeg", "image/png"];
+function belgeKontrol(file) {
+  if (!BELGE_TIPLERI.includes(file.type)) return `"${file.name}": yalnızca PDF, JPG veya PNG yüklenebilir.`;
+  if (file.size > BELGE_MAX) return `"${file.name}" ${boyutYaz(file.size)} — en fazla 5 MB olabilir. Taramayı daha düşük çözünürlükte kaydedin.`;
+  return null;
+}
+async function belgeKaydet(fid, tur, file) {
+  const uz = file.type === "application/pdf" ? "pdf" : file.type === "image/png" ? "png" : "jpg";
+  const yol = `${fid}/${uuid()}.${uz}`;
+  await db.upload(yol, file);
+  try { await db.insert("belgeler", { firma_id: fid, tur, dosya_adi: file.name, yol, boyut: file.size, created_by: S.user.id }); }
+  catch (e) { await db.dosyaSil([yol]).catch(() => {}); throw e; }   // kayıt açılamazsa dosyayı geri al
+}
+const yuklemeSatiri = fid => `<div class="row" style="margin-bottom:6px;align-items:center">
     <select id="blTur" style="width:200px">${BELGE_TURLERI.map(t => `<option>${t}</option>`).join("")}</select>
     <input id="blDosya" type="file" accept="application/pdf,image/jpeg,image/png" style="width:auto;flex:1;min-width:220px">
     <button type="button" class="btn sm pri" id="blBtn" onclick="belgeYukle('${fid}')">Yükle</button>
   </div>
-  <div class="sub" style="margin-bottom:8px">PDF, JPG veya PNG · en fazla 5 MB. Yeni vergi levhası yüklenince eskisi silinir.</div>
+  <div class="sub" style="margin-bottom:8px">PDF, JPG veya PNG · en fazla 5 MB. Yeni vergi levhası yüklenince eskisi silinir.</div>`;
+/* kompakt = iş penceresindeki şerit; değilse firma kartındaki tam tablo */
+function belgeAlani(fid, kompakt) { return `<div id="belgeAlan" data-fid="${fid}" data-k="${kompakt ? 1 : 0}">${belgeIc(fid, kompakt)}</div>`; }
+function belgeIc(fid, kompakt) {
+  if (!S.belgeHazir) return kompakt ? "" : `<div class="sec">Belgeler</div><div class="hint" style="margin-bottom:16px">Belge yüklemek için Supabase'de <b>guncelleme-belgeler.sql</b> dosyasının çalıştırılması gerekiyor.</div>`;
+  const bl = firmaBelgeleri(fid);
+  if (kompakt) return `<div class="belgeserit">
+      <span class="sec" style="margin:0">Firma belgeleri</span>
+      ${bl.map(b => `<button type="button" class="tag ${b.tur === "Vergi levhası" ? "green" : ""} belgebtn" title="${esc(b.dosya_adi)} · ${boyutYaz(b.boyut)} · ${fd(b.created_at)} — açmak için tıklayın" onclick="belgeAc('${b.id}')">${esc(b.tur)} ↗</button>`).join("") || `<span class="sub">Henüz belge yok</span>`}
+      <button type="button" class="btn sm" style="margin-left:auto" onclick="$('#belgeEkle').classList.toggle('hidden')">+ Belge ekle</button>
+    </div>
+    <div id="belgeEkle" class="hidden" style="margin-top:8px">${yuklemeSatiri(fid)}<div class="sub">Belge silme firma kartından yapılır.</div></div>`;
+  return `<div class="sec">Belgeler</div>${yuklemeSatiri(fid)}
   <div class="tbl-wrap" style="margin-bottom:16px"><table><thead><tr><th>Tür</th><th>Dosya</th><th>Boyut</th><th>Yükleme</th><th></th></tr></thead><tbody>
     ${bl.map(b => `<tr style="cursor:default"><td><span class="tag ${b.tur === "Vergi levhası" ? "green" : ""}">${esc(b.tur)}</span></td><td class="wrap">${esc(b.dosya_adi)}</td><td>${boyutYaz(b.boyut)}</td><td>${fd(b.created_at)} <span class="sub">${esc(uyeAd(b.created_by))}</span></td>
       <td style="text-align:right"><button type="button" class="btn sm" onclick="belgeAc('${b.id}')">Aç</button> <button type="button" class="btn sm danger" onclick="belgeSil('${b.id}')">Sil</button></td></tr>`).join("") || `<tr><td colspan="5" class="empty">Henüz belge yok.</td></tr>`}
   </tbody></table></div>`;
 }
+/* yalnızca belge alanını yeniden çiz — pencerede yazılmış diğer alanlar kaybolmasın */
+function belgeTazele() { const el = $("#belgeAlan"); if (el) el.innerHTML = belgeIc(el.dataset.fid, el.dataset.k === "1"); }
 async function belgeYukle(fid) {
   const file = $("#blDosya").files[0], tur = $("#blTur").value;
   if (!file) return hataGoster("Yüklenecek dosyayı seçin.");
-  if (!["application/pdf", "image/jpeg", "image/png"].includes(file.type)) return hataGoster("Yalnızca PDF, JPG veya PNG yüklenebilir.");
-  if (file.size > BELGE_MAX) return hataGoster(`Dosya ${boyutYaz(file.size)} — en fazla 5 MB olabilir. Taramayı daha düşük çözünürlükte kaydedin.`);
+  const h = belgeKontrol(file); if (h) return hataGoster(h);
   const eski = tur === "Vergi levhası" ? firmaBelgeleri(fid).filter(b => b.tur === "Vergi levhası") : [];
   if (eski.length && !confirm("Bu firmanın vergi levhası zaten var. Yenisi yüklensin ve eskisi silinsin mi?")) return;
   const btn = $("#blBtn"); btn.disabled = true; btn.textContent = "Yükleniyor…";
-  const uz = file.type === "application/pdf" ? "pdf" : file.type === "image/png" ? "png" : "jpg";
-  const yol = `${fid}/${uuid()}.${uz}`;
   try {
-    await db.upload(yol, file);
-    try { await db.insert("belgeler", { firma_id: fid, tur, dosya_adi: file.name, yol, boyut: file.size, created_by: S.user.id }); }
-    catch (e) { await db.dosyaSil([yol]).catch(() => {}); throw e; }   // kayıt açılamazsa dosyayı geri al
+    await belgeKaydet(fid, tur, file);
     if (eski.length) { await db.dosyaSil(eski.map(b => b.yol)); for (const b of eski) await db.remove("belgeler", b.id); }
-    await yukle(); ciz(); firmaAc(fid); toast(eski.length ? "Vergi levhası güncellendi" : "Belge yüklendi");
+    await yukle(); ciz(); belgeTazele(); toast(eski.length ? "Vergi levhası güncellendi" : "Belge yüklendi");
   } catch (e) { btn.disabled = false; btn.textContent = "Yükle"; hataGoster("Yüklenemedi: " + e.message); }
 }
 async function belgeAc(bid) {
@@ -838,9 +871,15 @@ async function belgeAc(bid) {
 async function belgeSil(bid) {
   const b = S.belgeler.find(x => x.id === bid); if (!b) return;
   if (!confirm(`"${b.dosya_adi}" (${b.tur}) silinsin mi?`)) return;
-  try { await db.dosyaSil([b.yol]); await db.remove("belgeler", bid); await yukle(); ciz(); firmaAc(b.firma_id); toast("Belge silindi"); }
+  try { await db.dosyaSil([b.yol]); await db.remove("belgeler", bid); await yukle(); ciz(); belgeTazele(); toast("Belge silindi"); }
   catch (e) { hataGoster("Silinemedi: " + e.message); }
 }
+/* yeni firma penceresindeki belge satırları */
+const ykSatir = (tur = "Vergi levhası") => `<div class="row ykb" style="margin-bottom:6px;align-items:center">
+    <select class="ykTur" style="width:200px">${BELGE_TURLERI.map(t => `<option ${t === tur ? "selected" : ""}>${t}</option>`).join("")}</select>
+    <input class="ykDosya" type="file" accept="application/pdf,image/jpeg,image/png" style="width:auto;flex:1;min-width:220px">
+  </div>`;
+function ykBelgeEkle() { $("#ykBelgeler").insertAdjacentHTML("beforeend", ykSatir("Diğer")); }
 
 async function firmaAktiviteEkle(fid) {
   const not = $("#akNot").value.trim();
@@ -867,6 +906,7 @@ function isAc(id, onAyar = {}, hata = "") {
       <div class="row"><button type="button" class="btn sm" onclick="firmaAc('${i.firma_id}')">Firma kartı</button><button type="button" class="x" onclick="kapat()">×</button></div></div>
     <div class="mb">
       <div id="ferr">${hata ? `<div class="err">${esc(hata)}</div>` : ""}</div>
+      ${belgeAlani(i.firma_id, true)}
       ${isAlanlari(i)}
       ${id ? `
       <div class="split">
