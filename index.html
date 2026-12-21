@@ -148,6 +148,13 @@ tr.tik td{cursor:pointer}
   .hbar{padding:10px 12px}
 }
 .sub{color:var(--muted);font-size:12px}
+.fuarform{grid-template-columns:2fr 1.4fr 1fr 1fr 1.6fr auto;align-items:end}
+@media (max-width:900px){.fuarform{grid-template-columns:1fr 1fr}}
+.tik-kutu{width:28px;height:28px;border:2px solid #c9ced8;border-radius:6px;background:#fff;font-size:18px;font-weight:700;line-height:1;color:#fff;padding:0}
+.tik-kutu:hover{border-color:var(--green)}
+.tik-kutu.on{background:var(--green);border-color:var(--green)}
+.sil-x{border:0;background:none;color:var(--muted);font-size:22px;line-height:1;width:28px;height:28px;border-radius:6px}
+.sil-x:hover{background:var(--red-soft);color:var(--red)}
 .belgeserit{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 .belgebtn{border:0;cursor:pointer;font:inherit;font-size:12px}
 .belgebtn:hover{filter:brightness(.95);text-decoration:underline}
@@ -263,6 +270,10 @@ function demoDB() {
   save();
   const me = d.team_members[0];
   if (!d.belgeler) d.belgeler = [];
+  if (!d.fuarlar) d.fuarlar = [
+    { id: uuid(), ad: "Marble İzmir", sektor: "Doğal taş", baslangic: ymd(addDays(-40)), bitis: ymd(addDays(-37)), yer: "Fuar İzmir, Gaziemir", katildik: true, created_at: new Date().toISOString() },
+    { id: uuid(), ad: "Ekim Makine Fuarı", sektor: "Makine / metal işleme", baslangic: ymd(addDays(12)), bitis: ymd(addDays(15)), yer: "Fuar İzmir, Gaziemir", katildik: false, created_at: new Date().toISOString() },
+    { id: uuid(), ad: "Gıda Teknolojileri Fuarı", sektor: "Gıda", baslangic: ymd(addDays(60)), bitis: ymd(addDays(63)), yer: "Fuar İzmir, Gaziemir", katildik: false, created_at: new Date().toISOString() }];
   const dosyalar = {};  // demo: dosyalar yalnızca bu oturumda bellekte
   return {
     async upload(yol, file) { dosyalar[yol] = URL.createObjectURL(file); },
@@ -343,6 +354,8 @@ async function yukle() {
   const [m, f, i, a, t, o] = await Promise.all(TABLOLAR.map(x => db.all(x)));
   S.members = m.sort((x, y) => x.ad.localeCompare(y.ad, "tr"));
   S.firmalar = f; S.isler = i; S.aktiviteler = a; S.tahsilatlar = t; S.ortaklar = o.sort((x, y) => x.ad.localeCompare(y.ad, "tr"));
+  try { S.fuarlar = await db.all("fuarlar"); S.fuarHazir = true; }
+  catch (e) { S.fuarlar = []; S.fuarHazir = false; }  // guncelleme-fuarlar.sql henüz çalıştırılmamış
   try { S.belgeler = await db.all("belgeler"); S.belgeHazir = true; }
   catch (e) { S.belgeler = []; S.belgeHazir = false; }  // guncelleme-belgeler.sql henüz çalıştırılmamış
 }
@@ -388,7 +401,7 @@ async function yenile(sessiz) {
 }
 
 /* ---------- ana çizim ---------- */
-const SEKMELER = [["pano", "Pano"], ["huni", "Huni"], ["isler", "İşler"], ["firmalar", "Firmalar"], ["ortaklar", "Çözüm ortakları"], ["rapor", "Rapor"]];
+const SEKMELER = [["pano", "Pano"], ["huni", "Huni"], ["isler", "İşler"], ["firmalar", "Firmalar"], ["ortaklar", "Çözüm ortakları"], ["fuarlar", "Fuarlar"], ["rapor", "Rapor"]];
 function ciz() {
   const me = S.members.find(m => m.user_id === S.user.id);
   $("#root").innerHTML = `
@@ -405,7 +418,7 @@ function ciz() {
     </div>
   </header>
   <main id="main"></main>`;
-  ({ pano, huni, isler: isListe, firmalar: firmaListe, ortaklar: ortakListe, rapor })[S.view]();
+  ({ pano, huni, isler: isListe, firmalar: firmaListe, ortaklar: ortakListe, fuarlar: fuarListe, rapor })[S.view]();
   if (S.liste && $("#listeOv")) listeCiz();
 }
 function git(v) { listeKapat(); S.view = v; ciz(); window.scrollTo(0, 0); }
@@ -998,6 +1011,76 @@ async function tahsilatSil(tid) {
   if (!confirm("Bu tahsilat silinsin mi?")) return;
   const t = S.tahsilatlar.find(x => x.id === tid);
   await db.remove("tahsilatlar", tid); await yukle(); ciz(); isAc(t.is_id);
+}
+
+/* ---------- FUARLAR ---------- */
+const AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+function fuarTarih(f) {
+  const [y1, m1, d1] = String(f.baslangic).slice(0, 10).split("-").map(Number);
+  if (!f.bitis || f.bitis === f.baslangic) return `${d1} ${AYLAR[m1 - 1]} ${y1}`;
+  const [y2, m2, d2] = String(f.bitis).slice(0, 10).split("-").map(Number);
+  if (y1 === y2 && m1 === m2) return `${d1}–${d2} ${AYLAR[m1 - 1]} ${y1}`;
+  if (y1 === y2) return `${d1} ${AYLAR[m1 - 1]} – ${d2} ${AYLAR[m2 - 1]} ${y1}`;
+  return `${d1} ${AYLAR[m1 - 1]} ${y1} – ${d2} ${AYLAR[m2 - 1]} ${y2}`;
+}
+function fuarDurum(f) {
+  const t = ymd(), bit = f.bitis || f.baslangic;
+  if (bit < t) return `<span class="tag">Geçti</span>`;
+  if (f.baslangic <= t) return `<span class="tag green">Devam ediyor</span>`;
+  const g = Math.round((new Date(f.baslangic) - new Date(t)) / 864e5);
+  return g <= 30 ? `<span class="tag amber">${g} gün kaldı</span>` : "";
+}
+function fuarListe() {
+  if (!S.fuarHazir) { $("#main").innerHTML = `<h2>Fuarlar</h2><div class="hint">Fuarlar sekmesi için Supabase'de <b>guncelleme-fuarlar.sql</b> dosyasının çalıştırılması gerekiyor.</div>`; return; }
+  const list = [...S.fuarlar].sort((a, b) => String(a.baslangic).localeCompare(String(b.baslangic)) || a.ad.localeCompare(b.ad, "tr"));
+  const kat = list.filter(f => f.katildik).length;
+  $("#main").innerHTML = `
+  <div class="toolbar"><h2 style="margin:0;margin-right:auto">Fuarlar <span style="color:var(--muted);font-weight:500">(${list.length} · ${kat} katıldık)</span></h2></div>
+  <form class="card" style="margin-bottom:16px" onsubmit="fuarEkle(event)">
+    <div id="fuarErr"></div>
+    <div class="fg fuarform">
+      <label class="f">Fuar adı <span class="rq">*</span><input name="ad" autocomplete="off"></label>
+      <label class="f">Sektör<input name="sektor"></label>
+      <label class="f">Başlangıç tarihi <span class="rq">*</span><input name="baslangic" type="date"></label>
+      <label class="f">Bitiş tarihi<input name="bitis" type="date"></label>
+      <label class="f">Fuar yeri<input name="yer" placeholder="ör. Fuar İzmir, Gaziemir"></label>
+      <button class="btn pri" style="margin-bottom:10px">Ekle</button>
+    </div>
+  </form>
+  <div class="tbl-wrap"><table><thead><tr><th style="width:70px;text-align:center">Katıldık</th><th>Fuar</th><th>Sektör</th><th>Tarih</th><th>Yer</th><th></th><th style="width:50px"></th></tr></thead><tbody>
+    ${list.map(f => `<tr style="cursor:default;${(f.bitis || f.baslangic) < ymd() && !f.katildik ? "opacity:.6" : ""}">
+      <td style="text-align:center"><button type="button" class="tik-kutu ${f.katildik ? "on" : ""}" title="${f.katildik ? "Katıldık — geri almak için tıklayın" : "Katıldık olarak işaretle"}" onclick="fuarTik('${f.id}')">${f.katildik ? "✓" : ""}</button></td>
+      <td><b>${esc(f.ad)}</b></td>
+      <td>${esc(f.sektor || "")}</td>
+      <td>${fuarTarih(f)}</td>
+      <td class="wrap">${esc(f.yer || "")}</td>
+      <td>${fuarDurum(f)}</td>
+      <td style="text-align:center"><button type="button" class="sil-x" title="Sil" onclick="fuarSil('${f.id}')">×</button></td>
+    </tr>`).join("") || `<tr><td colspan="7" class="empty">Henüz fuar eklenmedi. Yukarıdan ekleyin.</td></tr>`}
+  </tbody></table></div>`;
+}
+async function fuarEkle(ev) {
+  ev.preventDefault();
+  const fm = ev.target, v = n => fm[n].value.trim() || null;
+  const r = { ad: fm.ad.value.trim(), sektor: v("sektor"), baslangic: v("baslangic"), bitis: v("bitis"), yer: v("yer"), katildik: false };
+  const err = m => { $("#fuarErr").innerHTML = `<div class="err">${esc(m)}</div>`; };
+  if (!r.ad) return err("Fuar adını yazın.");
+  if (!r.baslangic) return err("Başlangıç tarihini girin.");
+  if (!r.bitis) r.bitis = r.baslangic;
+  if (r.bitis < r.baslangic) return err("Bitiş tarihi başlangıçtan önce olamaz.");
+  try { await db.insert("fuarlar", r); await yukle(); ciz(); toast("Fuar eklendi"); $("#main input[name=ad]").focus(); }
+  catch (e) { err("Eklenemedi: " + e.message); }
+}
+async function fuarTik(id) {
+  const f = S.fuarlar.find(x => x.id === id); if (!f) return;
+  try { await db.update("fuarlar", id, { katildik: !f.katildik }); await yukle(); ciz(); }
+  catch (e) { toast("Kaydedilemedi: " + e.message); }
+}
+async function fuarSil(id) {
+  const f = S.fuarlar.find(x => x.id === id); if (!f) return;
+  if (!confirm(`"${f.ad}" (${fuarTarih(f)}) listeden silinsin mi?`)) return;
+  try { await db.remove("fuarlar", id); await yukle(); ciz(); toast("Silindi"); }
+  catch (e) { toast("Silinemedi: " + e.message); }
 }
 
 /* ---------- ÇÖZÜM ORTAKLARI ---------- */
